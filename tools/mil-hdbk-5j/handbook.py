@@ -174,7 +174,7 @@ class Table:
                     marks[c] += letters + label_notes
         if self.fields.get("basis") is None or fix.get("basis"):
             self.fields["basis"] = list(fix.get("basis", ""))
-        self.rows, self.heads, self.spans, self.physical = [], {}, {}, []
+        self.rows, self.heads, self.spans, self.physical, self.s_basis = [], {}, {}, [], set()
         self.extra_notes, self.remark = fix.get("extra_notes", []), fix.get("remark")
         self.read_body(fix.get("body", g["body"]), fix)
 
@@ -196,6 +196,7 @@ class Table:
             if any("See Table" in c[2] or "see Table" in c[2] for c in cells):
                 self.see = [c for c in cells if "able" in c[2]]
                 cells = [c for c in cells if "able" not in c[2]]
+            tight = re.sub(r"^(R|Red\.inArea),(?=percent)", "RA,", tight)
             m = re.match(r"^(Ftu|Fty|Fcy|Fsu|Fsy|Fbru|Fbry|e|RA|KIc|KIC)([a-z])?,?(?=ksi|percent)", tight)
             if m and m[2]:
                 letters = letters + [m[2]]
@@ -206,6 +207,9 @@ class Table:
                 continue
             if m and prop != "physical":
                 prop = m[1]
+                # Elongation is S-basis, unless a table with A and B columns prints a value in each.
+                if "S-basis" in name or "S basis" in name:
+                    self.s_basis.add(prop)
                 if letters:
                     self.heads[prop] = letters
                 if "Estimate" in tight:
@@ -252,6 +256,8 @@ class Table:
             if prop == "Fsu" and (m := re.match(r"^([LTS]{1,2}-[A-Z]{1,2})", tight)):
                 self.add("Fsu by plane", m[1], letters, cells, False)
                 continue
+            if re.search(r"percent|ksi", tight) and not cells:
+                self.problems.append(f"unknown heading {name!r}")
             if any(re.search(r"\d", c[2]) for c in cells):
                 self.problems.append(f"unread row under {prop}: {name!r} {cells}")
         self.spans |= fix.get("spans", {})
@@ -393,7 +399,11 @@ def make(table, group, meta):
                 continue
             letters = [x for x in (m[1] or "") + (m[3] or "") if x != ","]
             printed = m[2]
-            mark = "S" if s_basis or prop in ("e", "RA") else table.fields["basis"][c][:1]
+            mark = table.fields["basis"][c][:1]
+            # An A column alone holds S-basis elongations; a row with a B value too means what its columns say.
+            b_value = any(table.fields["basis"][a][:1] == "B" and re.search(r"\d", split_notes(x)[0]) for a, _, x in cells)
+            if s_basis or (prop in ("e", "RA") and (prop in table.s_basis or not b_value)):
+                mark = "S"
             every = letters + row_letters + head_letters
             seen_notes.update(every)
             dry = [x for x in every if "dry pin" in table.notes.get(x, "")]
@@ -407,7 +417,7 @@ def make(table, group, meta):
                 promise = {"A": "a_basis", "B": "b_basis", "S": "minimum"}.get(mark)
             if promise is None and mark and "estimate" in every:
                 remarks.append("The handbook marks some of these values as estimates; those have no basis here.")
-            shown = "S-basis" if prop in ("e", "RA") and mark else f"{mark}-basis column" if mark else "no basis"
+            shown = "S-basis" if prop in ("e", "RA") and mark == "S" else f"{mark}-basis column" if mark else "no basis"
             if any(p == prop and w == direction and mark in b for p, w, b, _ in doubtful):
                 continue
             uses([x for x in every if x not in tests and (x not in dry or "3.1.2.1.1" in table.notes[x])], label)

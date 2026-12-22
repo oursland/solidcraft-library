@@ -29,13 +29,13 @@ Two gaps found here are already closed in tangency-labs/solidcraft#27578: a card
 
 7. **No temperature range (184 cards).** Mean thermal expansion holds from, say, 68 to 212 F. A card's value has
    one temperature. Proposal: `temperature_max_k` beside `temperature_k`, or a reference temperature.
-8. **No reduction of area (149 cards).** Printed for most steel, titanium and heat-resistant alloys. Proposal: a
+8. **No reduction of area (159 cards).** Printed for most steel, titanium and heat-resistant alloys. Proposal: a
    `reduction_of_area {ratio}` kind.
 9. **No secondary modulus for clad sheet (74 cards).** Clad sheet has one modulus until the cladding yields and a
    lower one after. Proposal: a secondary modulus in tension and in compression.
 10. **One value per thickness (63 cards).** Elongation often changes with thickness inside one card's range, but
     two values that differ only in thickness are refused as duplicates. Proposal: allow a repeat when the
-    thickness ranges don't overlap. The same goes for two gauge lengths (22).
+    thickness ranges don't overlap. The same goes for two gauge lengths (3).
 11. **No Poisson's ratio on its own (17 cards).** Some tables give E by direction and one ratio.
     Proposal: a `poisson_ratio` kind.
 12. **Small ones:** shear yield strength (8), total strain at failure (8), shear strength by plane and loading

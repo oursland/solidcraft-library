@@ -26,6 +26,10 @@ class Pack(unittest.TestCase):
                 self.assertLessEqual(len(entry["card"]["properties"]), MAX_PROPERTIES)
                 self.assertEqual(file.read_text(), dump(entry), "written by make_cards.py, not by hand")
 
+    def test_no_description_shows_a_missing_value(self):
+        for file, entry in self.cards.items():
+            self.assertNotRegex(entry["card"]["description"], r"\bNone\b", file.name)
+
     def test_no_two_cards_share_an_id_or_a_name(self):
         for key in (lambda e: e["id"], lambda e: e["card"]["designation"]):
             self.assertEqual(len({key(e) for e in self.cards.values()}), len(self.cards))
@@ -51,6 +55,8 @@ class Pack(unittest.TestCase):
         self.assertEqual(printed("mil-hdbk-5j-clad-7475-t761-sheet-0.188-0.249", " Ftu (LT) row"), ["70 ksi", "72 ksi"])
         self.assertEqual(printed("mil-hdbk-5j-az31b-f-extrusion-0.250-1.499", " Fbry row"), ["23 ksi", "23 ksi"])
         self.assertEqual(printed("mil-hdbk-5j-17-4ph-h1000-casting", " Fbru row"), ["254 ksi", "329 ksi"])
+        self.assertEqual(printed("mil-hdbk-5j-haynes-230-2250-anneal-bar-to-1.000", " e (L) row"), ["35 percent", "46 percent"])
+        self.assertEqual(printed("mil-hdbk-5j-custom-450-st-bar-to-12.000", " e (L) row"), ["10 percent"])
         self.assertEqual(printed("mil-hdbk-5j-ti-6al-6v-2sn-annealed-plate-1.501-2.000", " Fcy (LT) row"), ["136 ksi"])
 
 
