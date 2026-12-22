@@ -3,7 +3,7 @@
 
     python3 tools/mil-hdbk-5j/make_cards.py MIL-HDBK-5J.pdf packs/mil-hdbk-5j [--report report.json]
 
-Nothing is written while any check fails. Needs `pdftotext` (poppler).
+Nothing is written while any check fails. Needs `pdftotext` (poppler) and the Python package pdfplumber.
 """
 import argparse
 import collections
@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from read_tables import read, spread  # noqa: E402
+from read_tables import SIGNS, read, spread  # noqa: E402
 from tables import EXPANSION, SPECIFIC_HEAT, TABLES  # noqa: E402
 
 LIBRARY = "MIL-HDBK-5J aluminium sheet and plate"
@@ -342,15 +342,15 @@ def check_card(entry):
     problems, seen, values = [], set(), {}
     for p in entry["card"]["properties"]:
         d, c = p["data"], p["conditions"]
-        key = (d["kind"], d.get("edge_distance_ratio"), c.get("direction"), p["basis"])
+        key = (d["kind"], d.get("edge_distance_ratio"), c.get("direction"), p.get("basis"))
         if key in seen:
             problems.append(f"{key} twice")
         seen.add(key)
         values[key] = d.get("pa")
-        if not re.search(r"^Table 3\.[\d.]+\([a-z]\d?\), page 3-\d+, .*; printed [\d.]+ ", c["state"]):
+        if not re.search(r"^Table [2-7]\.[\d.]+\([a-z]\d?\), page [2-7]-\d+, .*; printed [\d.]+ ", c["state"]):
             problems.append(f"state has no citation: {c['state']}")
         printed = float(re.search(r"printed ([\d.]+)", c["state"])[1])
-        if "ksi" in c["state"] and "x 10^3" not in c["state"] and round(d["pa"] / KSI, 6) != printed:
+        if "pa" in d and "x 10^3" not in c["state"] and round(d["pa"] / KSI, 6) != printed:
             problems.append(f"{key} isn't {printed} ksi")
     for (kind, ratio, direction, basis), value in values.items():
         if basis == "a_basis" and (b := values.get((kind, ratio, direction, "b_basis"))) and value > b:
@@ -411,37 +411,60 @@ def build(pdf):
     return entries, held, skipped, problems
 
 
+def write_library(pack, name, identity, entries):
+    """One library folder: its manifest and one file per card. Returns its size in bytes."""
+    folder = pack / name
+    materials = folder / "materials"
+    materials.mkdir(parents=True, exist_ok=True)
+    names = {f"{e['id']}.json" for e in entries}
+    for old in materials.glob("mil-hdbk-5j-*.json"):
+        if old.name not in names:
+            old.unlink()
+    size = 0
+    for entry in entries:
+        text = dump(entry)
+        size += len(text.encode())
+        (materials / f"{entry['id']}.json").write_text(text)
+    manifest = {"format": "solidcraft-library-folder/1", "id": identity, "name": name,
+                "provenance": {"license": "LicenseRef-US-Government-Work", "author": "US Department of Defense (MIL-HDBK-5J)",
+                               "source_url": REFERENCE}}
+    (folder / f"{name}.sclibrary.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return size
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument("pdf")
     args.add_argument("pack", type=pathlib.Path)
     args.add_argument("--report", type=pathlib.Path)
     args = args.parse_args()
+    import handbook  # needs pdfplumber
     entries, held, skipped, problems = build(args.pdf)
+    libraries = {(LIBRARY, LIBRARY_ID): entries}
+    text = subprocess.run(["pdftotext", "-layout", args.pdf, "-"], check=True, capture_output=True).stdout.decode(errors="replace")
+    rest, more, passed = handbook.build(args.pdf, [t.translate(SIGNS) for t in text.split("\f")])
+    problems += more
+    # tables.py leaves the extrusions in its tables to the ruled reader.
+    skipped = [s for s in skipped if s["why"] != "extrusion"] + passed
+    for made, entry in rest:
+        problems += [f"{entry['id']}: {p}" for p in check_card(entry)]
+        if len(entry["card"]["properties"]) > MAX_PROPERTIES:
+            problems.append(f"{entry['id']}: {len(entry['card']['properties'])} properties")
+        libraries.setdefault(handbook.LIBRARIES[made["library"]], []).append((entry, made["gaps"]))
+    everything = [(e, g) for cards in libraries.values() for e, g in cards]
+    for name, count in collections.Counter(e["id"] for e, _ in everything).items():
+        if count > 1:
+            problems.append(f"{name}: {count} cards have this id")
     if problems:
         print("\n".join(problems), file=sys.stderr)
         raise SystemExit(f"{len(problems)} problems; nothing written")
-    folder = args.pack / LIBRARY
-    materials = folder / "materials"
-    materials.mkdir(parents=True, exist_ok=True)
-    names = {f"{e['id']}.json" for e, _ in entries}
-    for old in materials.glob("mil-hdbk-5j-*.json"):
-        if old.name not in names:
-            old.unlink()
-    size = 0
-    for entry, _ in entries:
-        text = dump(entry)
-        size += len(text.encode())
-        (materials / f"{entry['id']}.json").write_text(text)
-    manifest = {"format": "solidcraft-library-folder/1", "id": LIBRARY_ID, "name": LIBRARY,
-                "provenance": {"license": "LicenseRef-US-Government-Work", "author": "US Department of Defense (MIL-HDBK-5J)",
-                               "source_url": REFERENCE}}
-    (folder / f"{LIBRARY}.sclibrary.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"{len(entries)} cards, {size / 2**20:.2f} MiB, {len(held)} held back for over {MAX_PROPERTIES} properties, "
-          f"{len(skipped)} columns skipped")
+    for (name, identity), cards in libraries.items():
+        size = write_library(args.pack, name, identity, [e for e, _ in cards])
+        print(f"{len(cards):4} cards {size / 2**20:5.2f} MiB  {name}")
+    print(f"{len(everything)} cards, {len(held)} held back for over {MAX_PROPERTIES} properties, {len(skipped)} columns skipped")
     if args.report:
         gaps = collections.defaultdict(list)
-        for entry, found in entries + held:
+        for entry, found in everything + held:
             for gap in found:
                 gaps[gap].append(entry["id"])
         args.report.write_text(json.dumps({

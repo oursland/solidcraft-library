@@ -10,6 +10,8 @@ import re
 import subprocess
 
 STRENGTH = ("Ftu", "Fty", "Fcy", "Fsu", "Fbru", "Fbry", "e")
+# The PDF's symbol font has no text encoding for these.
+SIGNS = {0x06: "\u2264", 0x07: "\u2265", 0x226: "\u03c9", 0x12e: "\u03b1", 0x130: "\u03b5"}
 CELL = re.compile(r"^(\d+(?:\.\d+)?)((?:[a-z](?:,[a-z])*)?)$")
 
 
@@ -19,7 +21,7 @@ def words(pdf, page):
                          check=True, capture_output=True, text=True).stdout
     found = []
     for m in re.finditer(r'<word xMin="([\d.-]+)" yMin="([\d.-]+)" xMax="([\d.-]+)" yMax="([\d.-]+)">(.*?)</word>', out):
-        found.append((*map(float, m.groups()[:4]), html.unescape(m[5])))
+        found.append((*map(float, m.groups()[:4]), html.unescape(m[5]).translate(SIGNS)))
     long = [w for w in found if len(w[4]) > 4]
     found = [w for w in found if 62 < (w[1] + w[3]) / 2 < 745]  # not the page's running head or number
     if sum(w[3] - w[1] > w[2] - w[0] for w in long) > len(long) / 2:  # a table printed sideways
