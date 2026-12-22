@@ -34,8 +34,44 @@ BTU_LB_F = 4186.8  # the same Btu, to J/(kg K)
 FAMILY = {"2": "copper", "5": "magnesium", "6": "magnesium-silicon", "7": "zinc"}
 NAMES = {"Ftu": "tensile_strength", "Fty": "yield_strength", "Fcy": "compressive_yield_strength",
          "Fsu": "shear_strength", "Fbru": "bearing_ultimate_strength", "Fbry": "bearing_yield_strength"}
-DIRECTIONS = {"L": "longitudinal", "LT": "long_transverse", "ST": "short_transverse"}
+DIRECTIONS = {"L": "longitudinal", "LT": "long_transverse", "ST": "short_transverse", "45": "diagonal", "T": "transverse"}
 BASES = {"A": "a_basis", "B": "b_basis", "S": "minimum"}
+
+
+def schema_version(properties):
+    """The oldest card schema that holds these properties, as SolidCraft works it out; never below 3 here."""
+    new = {"temperature_max_k", "diameter_min_m", "diameter_max_m", "area_min_m2", "area_max_m2", "casting_class", "casting_location"}
+    kinds = {"reduction_of_area", "poisson_ratio", "secondary_modulus", "secondary_compression_modulus"}
+    seen = set()
+    for p in properties:
+        c, key = p["conditions"], shared_key(p)
+        if p["data"]["kind"] in kinds or new & set(c) or c.get("direction") in ("transverse", "diagonal") or key in seen:
+            return 4
+        seen.add(key)
+    return 3
+
+
+def shared_key(p):
+    """What SolidCraft's label of a value is made of."""
+    d, c = p["data"], p["conditions"]
+    return d["kind"], d.get("edge_distance_ratio"), c.get("direction"), p.get("basis")
+
+
+def apart(a, b):
+    """Two values of one key may stand together: no thickness has both, or the test methods differ."""
+    low = lambda c: c.get("thickness_min_m", 0)  # noqa: E731
+    high = lambda c: c.get("thickness_max_m", float("inf"))  # noqa: E731
+    return high(a) <= low(b) or high(b) <= low(a) or ("method" in a and "method" in b and a["method"] != b["method"])
+
+
+def expansion_range(over):
+    """The printed range of a mean expansion in F, such as "68 to 212 F", as two numbers."""
+    m = re.fullmatch(r"(\d+) to (\d+) F", over or "")
+    return (int(m[1]), int(m[2])) if m else (None, None)
+
+
+def kelvin(fahrenheit):
+    return num((fahrenheit + 459.67) / 1.8)
 
 
 def num(value):
@@ -111,7 +147,7 @@ def make(table, body, notes, column, group):
     clad = "clad " if table["clad"] else ""
     shape = form or "sheet and plate"
     where = f"Table {table['number']}, page {table['page']}"
-    properties, gaps, remarks, capped, caution, diagonal, planes = [], [], [], [], [], [], []
+    properties, gaps, remarks, capped, caution, planes = [], [], [], [], [], []
     thick = {"thickness_min_m": num(float(low) * 0.0254), "thickness_max_m": num(float(high) * 0.0254)}
 
     methods = {}
@@ -120,10 +156,12 @@ def make(table, body, notes, column, group):
     if tested := re.search(r"ASTM B ?\d+(?:-\d+)?", " ".join(notes.get(n, "") for n in body["heads"].get("Fsu", ""))):
         methods["Fsu"] = tested[0]
 
-    def add(data, state, promise, direction=None, span=None, temperature=None, method=None):
+    def add(data, state, promise, direction=None, span=None, temperature=None, method=None, temperature_max=None):
         conditions = {}
         if temperature is not None:
-            conditions["temperature_k"] = num((temperature + 459.67) / 1.8)
+            conditions["temperature_k"] = kelvin(temperature)
+        if temperature_max is not None:
+            conditions["temperature_max_k"] = kelvin(temperature_max)
         conditions["state"] = state
         if direction:
             conditions["direction"] = direction
@@ -167,10 +205,6 @@ def make(table, body, notes, column, group):
                         raise SystemExit(f"{where}: {label} has footnote {letter!r}, which nothing handles: {notes.get(letter)}")
                 if skip:
                     continue
-                if which == "45":
-                    gaps.append("direction 45 degrees to the grain")
-                    diagonal.append((prop, body["basis"][i], printed))
-                    continue
                 if prop == "Fsu" and which:
                     gaps.append("shear strength by shear plane")
                     planes.append((which, body["basis"][i], printed))
@@ -195,19 +229,13 @@ def make(table, body, notes, column, group):
         if table_e:
             source = table_e.get("rows") or table_e["by_temper"].get(column["tempers"][0], [])
             rows = [r for r in source if float(r[0]) <= float(high) and float(r[1]) >= float(low)]
-        if rows:
-            least = min(rows, key=lambda r: float(r[2]))
-            span = {"thickness_min_m": num(max(float(least[0]), float(low)) * 0.0254),
-                    "thickness_max_m": num(min(float(least[1]), float(high)) * 0.0254)}
-            add({"kind": "elongation_break", "ratio": num(float(least[2]) / 100)},
-                f"{table_e['table']}, {column['tempers'][0]} row, S-basis; printed {least[2]} percent", "minimum",
+        for a, b, e in rows:
+            span = {"thickness_min_m": num(max(float(a), float(low)) * 0.0254),
+                    "thickness_max_m": num(min(float(b), float(high)) * 0.0254)}
+            add({"kind": "elongation_break", "ratio": num(float(e) / 100)},
+                f"{table_e['table']}, {column['tempers'][0]} row, S-basis; printed {e} percent", "minimum",
                 DIRECTIONS[table_e["dir"]], span)
-            if len(rows) > 1:
-                gaps.append("one property at several thicknesses")
-                listed = join([f"{e} % from {max(a, low)} to {min(b, high)} in." for a, b, e in rows], "and")
-                remarks.append(f"The least elongation ({table_e['dir']}) depends on thickness: {listed}. "
-                               "The card holds the lowest one, with its thickness.")
-        else:
+        if not rows:
             remarks.append("The handbook gives no elongation for it.")
     if (extra := table.get("remarks", {}).get(table["columns"].index(column))):
         remarks.append(extra)
@@ -227,9 +255,8 @@ def make(table, body, notes, column, group):
         cite = table["moduli"]["table"]
     if ("E", "Primary") in spans:
         spans["E", None], spans["Ec", None], tag = spans["E", "Primary"], spans["Ec", "Primary"], " primary"
-        gaps.append("secondary modulus of clad sheet")
-        remarks.append(f"E and Ec are the primary moduli, of the core and cladding together before the cladding yields; past "
-                       f"that the handbook's secondary moduli are {spans['E', 'Secondary']} and {spans['Ec', 'Secondary']} x 10^3 ksi.")
+        remarks.append("E and Ec are the primary moduli, of the core and cladding together before the cladding yields. The "
+                       "secondary moduli hold past that.")
     mu = spans.get(("mu", None))
 
     def modulus(kind, printed, row, direction=None):
@@ -245,21 +272,21 @@ def make(table, body, notes, column, group):
         remarks.append("The handbook gives no Poisson's ratio, so the card holds E alone.")
     if ec := spans.get(("Ec", None)):
         modulus("compression_modulus", ec, f"Ec{tag}")
+    if tag:
+        modulus("secondary_modulus", spans["E", "Secondary"], "E secondary")
+        modulus("secondary_compression_modulus", spans["Ec", "Secondary"], "Ec secondary")
     if g := spans.get(("G", None)):
         modulus("shear_modulus", g, "G")
     for (name, sub), printed in spans.items():
         if name in ("E", "Ec") and sub not in (None, "Primary", "Secondary"):
             for part in sub.replace("&", " ").replace("LLT", "L LT").split():
-                if part == "45":
-                    gaps.append("direction 45 degrees to the grain")
-                elif part in DIRECTIONS:
+                if part in DIRECTIONS:
                     modulus("tensile_modulus" if name == "E" else "compression_modulus", printed, f"{name} ({part})",
                             DIRECTIONS[part])
                 else:
                     raise SystemExit(f"{where}: unknown {name} row {sub!r}")
     if not spans.get(("E", None)) and mu:
-        remarks.append(f"The handbook gives E by grain direction, so Poisson's ratio, printed {mu}, is left off.")
-        gaps.append("Poisson's ratio beside a modulus by direction")
+        add({"kind": "poisson_ratio", "ratio": float(mu)}, f"{cite}, \u00b5 row; printed {mu}", "typical")
     density = spans.get(("density", None))
     if not density:
         raise SystemExit(f"{where}: no density")
@@ -281,9 +308,10 @@ def make(table, body, notes, column, group):
             f"{where}, C row; printed {c} Btu/(lb)(F){note}", "typical", temperature=degrees)
     if expansion := EXPANSION.get(table["pdf_page"]):
         a, over = expansion
-        gaps.append("expansion averaged over a temperature range")
-        remarks.append(f"The mean thermal expansion{f' from {over}' if over else ''} is printed as {a} x 10^-6 per F; "
-                       "it is left off because a card's value holds at one temperature.")
+        low_f, high_f = expansion_range(over)
+        note = f" for {over}" if over else ", with no temperature"
+        add({"kind": "thermal_expansion", "per_k": [num(float(a) * 1e-6 * 1.8)] * 3, "axes": "material123"},
+            f"{where}, \u03b1 row; printed {a} x 10^-6 in./in./F{note}", "typical", temperature=low_f, temperature_max=high_f)
 
     text = [f"Aluminium-{FAMILY[table['alloy'][0]]} alloy {table['alloy']} in temper {join(column['tempers'])}, "
             f"{'clad' if table['clad'] else 'bare (not clad)'} {shape} {shown.rstrip('.')}. thick, to {join(column['specs'])}."]
@@ -315,9 +343,6 @@ def make(table, body, notes, column, group):
     def listed_values(values):
         return join([f"{name} {printed}{' percent' if name == 'e' else ' ksi'} ({mark}-basis)" for name, mark, printed in values], "and")
 
-    if diagonal:
-        body_notes.append("Caution: at 45 degrees to the grain it can be weaker than along or across it, and a card has no "
-                          f"place for those values. The handbook prints {listed_values(diagonal)} there.")
     if planes:
         body_notes.append("The shear strengths are left off because a card can't say their shear plane. The handbook prints, by "
                           f"grain and loading direction (ASTM B769), {listed_values(planes)}.")
@@ -332,22 +357,23 @@ def make(table, body, notes, column, group):
     if "id_spec" in table:
         title += f", {column['specs'][0]}"
     designations = names + column["specs"]
-    card = {"schema_version": 3, "designation": f"{title} (MIL-HDBK-5J)", "family": "metal", "description": description,
+    card = {"schema_version": schema_version(properties), "designation": f"{title} (MIL-HDBK-5J)", "family": "metal", "description": description,
             "designations": designations, "sources": [SOURCE], "properties": properties}
     return {"id": identity, "look": "appearance-aluminum-satin", "card": card}, sorted(set(gaps))
 
 
 def check_card(entry):
     """What must hold in every card, whatever the table."""
-    problems, seen, values = [], set(), {}
+    problems, seen, values = [], {}, {}
+    if entry["card"]["schema_version"] != schema_version(entry["card"]["properties"]):
+        problems.append("schema_version is not the oldest that holds the card")
     for p in entry["card"]["properties"]:
-        d, c = p["data"], p["conditions"]
-        key = (d["kind"], d.get("edge_distance_ratio"), c.get("direction"), p.get("basis"))
-        if key in seen:
+        d, c, key = p["data"], p["conditions"], shared_key(p)
+        if any(not apart(c, other) for other in seen.setdefault(key, [])):
             problems.append(f"{key} twice")
-        seen.add(key)
+        seen[key].append(c)
         values[key] = d.get("pa")
-        if not re.search(r"^Table [2-7]\.[\d.]+\([a-z]\d?\), page [2-7]-\d+, .*; printed [\d.]+ ", c["state"]):
+        if not re.search(r"^Table [2-7]\.[\d.]+\([a-z]\d?\), page [2-7]-\d+, .*; printed [\d.]+( |$)", c["state"]):
             problems.append(f"state has no citation: {c['state']}")
         printed = float(re.search(r"printed ([\d.]+)", c["state"])[1])
         if "pa" in d and "x 10^3" not in c["state"] and round(d["pa"] / KSI, 6) != printed:

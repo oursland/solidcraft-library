@@ -8,9 +8,9 @@ import re
 
 import odd
 from grid import grid, open_pdf
-from make_cards import (BTU_HR_FT_F, BTU_LB_F, KSI, LB_IN3, NAMES, SOURCE, join, num)
+from make_cards import (BTU_HR_FT_F, BTU_LB_F, DIRECTIONS, KSI, LB_IN3, NAMES, SOURCE, apart, expansion_range, join, kelvin, num,
+                        schema_version, shared_key)
 
-DIRECTIONS = {"L": "longitudinal", "LT": "long_transverse", "ST": "short_transverse", "T": "long_transverse"}
 LIBRARIES = {
     "extrusions": ("MIL-HDBK-5J aluminium bar, tube and extrusions", "mil-hdbk-5j.aluminium-bar-tube-extrusions"),
     "forgings": ("MIL-HDBK-5J aluminium forgings and castings", "mil-hdbk-5j.aluminium-forgings-castings"),
@@ -57,6 +57,15 @@ def span_of(text):
     if m := re.fullmatch(n, text):
         return m[1], m[1]
     return None, None
+
+
+def area_of(text):
+    """The printed cross-section area as (least, most) in square inches, or None."""
+    text = text.replace(" ", "")
+    if m := re.fullmatch(r"[>\u2265](\d+)(?:-|,)?[<\u2264](\d+)", text):
+        return m[1], m[2]
+    low, high = span_of(text)
+    return (low, high) if low or high else None
 
 
 def said(text, unit="in."):
@@ -317,12 +326,36 @@ def make(table, group, meta):
         thick["thickness_min_m"] = num(float(low) * 0.0254)
     if high:
         thick["thickness_max_m"] = num(float(high) * 0.0254)
-    methods = {}
+    # What the stock's size and place are, on every value.
+    stock = {}
+    label = getattr(table, "thickness_label", "Thickness").lower()
+    if re.search(r"dia", label):
+        for end in ("min", "max"):
+            if (value := thick.get(f"thickness_{end}_m")) is not None:
+                stock[f"diameter_{end}_m"] = value
+        if not label.startswith("thickness"):
+            thick = {}
+    outside = span_of(field.get("outside", ""))
+    for end, inches in zip(("min", "max"), outside):
+        if inches:
+            stock[f"diameter_{end}_m"] = num(float(inches) * 0.0254)
+    if area := area_of(field.get("area", "")):
+        for end, inches in zip(("min", "max"), area):
+            if inches:
+                stock[f"area_{end}_m2"] = num(float(inches) * 0.0254**2)
+    if form == "casting":
+        if field.get("class"):
+            stock["casting_class"] = field["class"]
+        if place := {"Designated area": "designated_area", "Nondesignated area": "other_area", "Any area": "any_area",
+                     "Any": "any_area", "Thick and thin areas": "any_area"}.get(field.get("location", "")):
+            stock["casting_location"] = place
 
-    def add(data, state, promise, direction=None, span=None, temperature=None, method=None):
+    def add(data, state, promise, direction=None, span=None, temperature=None, method=None, temperature_max=None):
         conditions = {}
         if temperature is not None:
-            conditions["temperature_k"] = num((temperature + 459.67) / 1.8)
+            conditions["temperature_k"] = kelvin(temperature)
+        if temperature_max is not None:
+            conditions["temperature_max_k"] = kelvin(temperature_max)
         conditions["state"] = state
         if direction:
             conditions["direction"] = direction
@@ -330,19 +363,16 @@ def make(table, group, meta):
             conditions["method"] = method
         if form:
             conditions["product_form"] = form
-        conditions |= span or thick
+        conditions |= (span or thick) | stock
         entry = {"data": data, "source_id": SOURCE["id"], "conditions": conditions}
         if promise:
             entry["basis"] = promise
-        key = (data["kind"], data.get("edge_distance_ratio"), direction, promise)
-        if any((p["data"]["kind"], p["data"].get("edge_distance_ratio"), p["conditions"].get("direction"), p.get("basis")) == key
-               for p in properties):
+        if any(shared_key(p) == shared_key(entry) and not apart(p["conditions"], conditions) for p in properties):
             return False
         properties.append(entry)
         return True
 
     left_off, seen_notes = {}, set()
-    transverse = False
     doubtful = odd.DOUBTFUL.get((table.page, at), [])
     remarks += [why for *_, why in doubtful]
     for prop, which, row_letters, cells, s_basis in table.rows:
@@ -382,7 +412,9 @@ def make(table, group, meta):
                 continue
             uses([x for x in every if x not in tests and (x not in dry or "3.1.2.1.1" in table.notes[x])], label)
             if prop == "RA":
-                left_off.setdefault("reduction of area", []).append(f"{direction or ''} {printed} percent".strip())
+                if not add({"kind": "reduction_of_area", "ratio": num(float(printed) / 100)},
+                           f"{table.where}, {label} row, {shown}; printed {printed} percent", promise, DIRECTIONS.get(direction)):
+                    table.problems.append(f"{table.where}: {label} is there twice")
                 continue
             if prop == "Fsy":
                 left_off.setdefault("shear yield strength", []).append(f"{printed} ksi")
@@ -402,7 +434,6 @@ def make(table, group, meta):
                            f"{table.where}, {label} row, {shown}; printed {printed} percent", promise, DIRECTIONS.get(direction),
                            method=method):
                     left_off.setdefault("elongation at a second gauge length", []).append(f"{printed} percent {ratio}")
-                transverse |= direction == "T"
                 continue
             data = {"kind": NAMES[prop], "pa": num(float(printed) * KSI)}
             row = f"{label} row"
@@ -413,10 +444,8 @@ def make(table, group, meta):
                 method = "Dry pin (MIL-HDBK-5J section 1.4.7.1)" if dry else None
             elif tests:
                 method = "ASTM B769"
-            transverse |= direction == "T"
             if not add(data, f"{table.where}, {row}, {shown}; printed {printed} ksi", promise, DIRECTIONS.get(direction), method=method):
                 table.problems.append(f"{table.where}: {label} {ratio or ''} is there twice")
-    del methods
 
     see = [text for a, b, text in table.see if a <= at <= b]
     elongation = odd.elongation(table.page, at, condition, field, properties)
@@ -426,21 +455,15 @@ def make(table, group, meta):
             return (r[0] is None or high is None or float(r[0]) <= float(high)) and (r[1] is None or low is None or float(r[1]) >= float(low))
         rows = [r for r in rows if overlaps(r)]
         if rows:
-            least = min(rows, key=lambda r: float(r[2]))
-            bounds = {}
-            lows = [float(x) for x in (least[0], low) if x]
-            highs = [float(x) for x in (least[1], high) if x]
-            if lows:
-                bounds["thickness_min_m"] = num(max(lows) * 0.0254)
-            if highs:
-                bounds["thickness_max_m"] = num(min(highs) * 0.0254)
-            add({"kind": "elongation_break", "ratio": num(float(least[2]) / 100)}, f"{cite}; printed {least[2]} percent",
-                "minimum", DIRECTIONS.get(direction), bounds or None, method=unit)
-            if len(rows) > 1:
-                gaps.append("one property at several thicknesses")
-                listed = join([f"{e} % " + (f"from {a} to {b} in." if a and b else f"up to {b} in." if b else f"over {a} in.")
-                               for a, b, e in rows], "and")
-                remarks.append(f"The least elongation depends on thickness: {listed}. The card holds the lowest one, with its thickness.")
+            for start, end, percent in rows:
+                bounds = {}
+                lows, highs = [float(x) for x in (start, low) if x], [float(x) for x in (end, high) if x]
+                if lows:
+                    bounds["thickness_min_m"] = num(max(lows) * 0.0254)
+                if highs:
+                    bounds["thickness_max_m"] = num(min(highs) * 0.0254)
+                add({"kind": "elongation_break", "ratio": num(float(percent) / 100)}, f"{cite}; printed {percent} percent",
+                    "minimum", DIRECTIONS.get(direction), bounds or None, method=unit)
     elif see and not elongation:
         remarks.append(f"The handbook gives its elongation in {re.sub('^[Ss]ee ', '', see[0])}, by form and thickness.")
 
@@ -474,12 +497,14 @@ def make(table, group, meta):
         if value:
             modulus("tensile_modulus", value, f"E ({sub})", letters, sub)
     if not e and mu:
-        remarks.append(f"The handbook gives E by grain direction, so Poisson's ratio, printed {mu}, is left off.")
-        gaps.append("Poisson's ratio beside a modulus by direction")
-    if table.spans.get(("mu", "L")):
-        ratios = [printed_at("mu", s)[0] for s in ("L", "LT")]
-        remarks.append(f"Poisson's ratio, printed {ratios[0]} (L) and {ratios[1]} (LT), is left off.")
-        gaps.append("Poisson's ratio beside a modulus by direction")
+        uses(mu_notes, "Poisson's ratio")
+        add({"kind": "poisson_ratio", "ratio": float(mu)}, f"{table.where}, \u00b5 row; printed {mu}", "typical")
+    for sub in ("L", "LT"):
+        value, letters = printed_at("mu", sub)
+        if value:
+            uses(letters, f"Poisson's ratio ({sub})")
+            add({"kind": "poisson_ratio", "ratio": float(value)}, f"{table.where}, \u00b5 ({sub}) row; printed {value}", "typical",
+                DIRECTIONS[sub])
     for sub in (None, "L", "LT"):
         value, letters = printed_at("Ec", sub)
         if value:
@@ -510,6 +535,7 @@ def make(table, group, meta):
         plain = plain.replace("°F", "F")
         m = re.match(r"(\d*\.?\d+)(?: ?\((?:[aA][tT] )?(\d+) ?F\))?", plain)
         ranged = re.match(r"\d*\.?\d+ ?\((\d+)(?: ?F)?(?: to |-)(\d+) ?F\)", plain)
+        held = (int(m[2]), None) if m and m[2] else (int(ranged[1]), int(ranged[2])) if ranged else (None, None)
         when = f" at {m[2]} F" if m and m[2] else f" for {ranged[1]} to {ranged[2]} F" if ranged else ", with no temperature"
         key = re.sub(r"^([CK],)2", r"\1", name.replace(" ", ""))
         if key.startswith("C,Btu") and m:
@@ -517,7 +543,7 @@ def make(table, group, meta):
             calculated = any("alculated" in table.notes.get(x, "") for x in letters)
             add({"kind": "specific_heat", "j_kg_k": num(float(m[1]) * BTU_LB_F)},
                 f"{table.where}, C row; printed {m[1]} Btu/(lb)(F)" + when,
-                None if calculated or "Est" in plain else "typical", temperature=int(m[2]) if m[2] else None)
+                None if calculated or "Est" in plain else "typical", temperature=held[0], temperature_max=held[1])
         elif key.startswith("K,Btu") or key.startswith("KBtu"):
             if not m:
                 table.problems.append(f"{table.where}: K reads {text!r}")
@@ -526,24 +552,24 @@ def make(table, group, meta):
             value = num(float(m[1]) * BTU_HR_FT_F)
             add({"kind": "thermal_conductivity", "w_m_k": [value] * 3, "axes": "material123"},
                 f"{table.where}, K row; printed {m[1]} Btu/[(hr)(ft^2)(F)/ft]" + when,
-                "typical", temperature=int(m[2]) if m[2] else None)
+                "typical", temperature=held[0], temperature_max=held[1])
         elif re.match(r"^(α|a),?10|^-6α", key):
             m = re.match(r"^(\d+\.?\d*)(?: ?\((.*)\))?$", plain)
             if not m:
                 table.problems.append(f"{table.where}: expansion reads {text!r}")
                 continue
             over = (m[2] or "").replace("RT", "room temperature").replace("-", " to ").replace(" F to", " to")
-            gaps.append("expansion averaged over a temperature range")
-            remarks.append(f"The mean thermal expansion{f' from {over}' if over else ''} is printed as {m[1]} x 10^-6 per F; "
-                           "it is left off because a card's value holds at one temperature.")
+            if over and not over.endswith("F"):
+                over += " F"
+            low_f, high_f = expansion_range(over)
+            add({"kind": "thermal_expansion", "per_k": [num(float(m[1]) * 1e-6 * 1.8)] * 3, "axes": "material123"},
+                f"{table.where}, \u03b1 row; printed {m[1]} x 10^-6 in./in./F" + (f" for {over}" if over else ", with no temperature"),
+                "typical", temperature=low_f, temperature_max=high_f)
         elif "lectrical" in name:
             left_off.setdefault("electrical conductivity", []).append(f"{plain} % IACS")
         else:
             table.problems.append(f"{table.where}: physical row {name!r} reads {text!r}")
 
-    if transverse:
-        remarks.append("The handbook's T (transverse) values are held as long_transverse.")
-        gaps.append("a transverse direction that isn't LT or ST")
     for what, values in left_off.items():
         gaps.append(what)
         listed = join(list(dict.fromkeys(values)), "and")
@@ -568,19 +594,16 @@ def make(table, group, meta):
         label = getattr(table, "thickness_label", "Thickness").lower()
         what = "diameter " if label.startswith("diameter") else "wall " if label.startswith("wall") else ""
         size.append(what + said(field["thickness"]))
-        if what == "diameter " or "or di" in label or "or dia" in label:
-            gaps.append("a diameter apart from a thickness")
     for kind, word, unit in (("width", "width", "in."), ("outside", "outside diameter", "in."), ("area", "area", "sq in.")):
         if re.search(r"\d", field.get(kind, "")):
             size.append(f"{word} {said(field[kind], unit)}")
-            gaps.append("cross-section area" if kind == "area" else kind + " of the stock")
+            if kind == "width":
+                gaps.append("width of the stock")
     extra = []
     if field.get("class"):
         extra.append(f"strength class {field['class']}")
-        gaps.append("casting class and location")
     if field.get("location"):
         extra.append({"Designated area": "designated area", "Nondesignated area": "other areas"}.get(field["location"], field["location"].lower()))
-        gaps.append("casting class and location")
     if field.get("layup"):
         extra.append(f"lay-up {field['layup']}")
     head = f"{alloy}-{tempers[0]}" if tempers and meta["dash"] else f"{alloy} {tempers[0]}" if tempers else f"{alloy}, {condition}" if condition else alloy
@@ -606,7 +629,7 @@ def make(table, group, meta):
         text.append(" ".join(dict.fromkeys(remarks)))
     designations = [f"{alloy}-{t}" if meta["dash"] else f"{alloy} {t}" for t in tempers] or [alloy]
     designations += [x for x in meta.get("also", []) if x not in designations] + specs
-    card = {"schema_version": 3, "designation": "", "family": "metal", "description": "\n".join(text),
+    card = {"schema_version": schema_version(properties), "designation": "", "family": "metal", "description": "\n".join(text),
             "designations": list(dict.fromkeys(designations))[:32], "sources": [SOURCE], "properties": properties}
     level = next((p["conditions"]["state"].split("printed ")[1] for p in properties if p["data"]["kind"] == "tensile_strength"), None)
     form_slug = {"hand_forging": "hand-forging"}.get(form, form) or slug(re.split(r",| and ", shape)[0]) or "stock"

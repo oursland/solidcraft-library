@@ -48,8 +48,8 @@ E_5086 = {"dir": "L", "table": "Table 3.5.3.0(c), page 3-239", "by_temper": {
     "H34": [("0.009", "0.019", "4"), ("0.020", "0.050", "5"), ("0.051", "0.249", "6"), ("0.250", "1.000", "10")],
     "H36": [("0.006", "0.019", "3"), ("0.020", "0.050", "4"), ("0.051", "0.162", "6")]}}
 E_5454 = {"dir": "L", "table": "Table 3.5.4.0(c), page 3-249", "by_temper": {
-    # The handbook prints 0.030 for the second row's start, inside the first row's range.
-    "O": [("0.020", "0.031", "12"), ("0.030", "0.050", "14"), ("0.051", "0.113", "16"), ("0.114", "3.000", "18")],
+    # The handbook prints 0.030 for the second row's start, inside the first row's range. The lower value holds there.
+    "O": [("0.020", "0.031", "12"), ("0.031", "0.050", "14"), ("0.051", "0.113", "16"), ("0.114", "3.000", "18")],
     "H32": [("0.020", "0.050", "5"), ("0.051", "0.249", "8"), ("0.250", "2.000", "12")],
     "H34": [("0.020", "0.050", "4"), ("0.051", "0.161", "6"), ("0.162", "0.249", "7"), ("0.250", "1.000", "10")],
     "H112": [("0.500", "2.000", "11"), ("2.001", "3.000", "15")]}}
@@ -261,7 +261,8 @@ TABLES = [
         H112 | 0.500-3.000 | S
         O | - | S
         H111 | - | S
-        H112 | - | S""", elongation=E_5454, conductivity=("78", 77),
+        H112 | - | S""", elongation=E_5454,
+          remarks={0: "The handbook prints elongations for 0.020 to 0.031 in. and 0.030 to 0.050 in.; the card gives the lower one up to 0.031 in."}, conductivity=("78", 77),
           skip={5: "extrusion", 6: "extrusion", 7: "extrusion"}),
     table(555, "3.5.5.0(b)", "3-253", "5456", "sheet and plate", QQ + "9", """
         O | 0.051-1.500 | S
