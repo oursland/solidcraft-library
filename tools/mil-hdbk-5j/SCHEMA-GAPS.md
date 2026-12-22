@@ -8,10 +8,8 @@ Two gaps found here are already closed in tangency-labs/solidcraft#27578: a card
 
 ## Blocks the pack
 
-1. **Library folders don't read `{id, look, card}` files.** SolidCraft's folder reader expects the older
-   entry shape (`id`, `revision`, `provenance`, `definition`), so every file is refused as "made by a newer
-   SolidCraft". Converted to that shape, they open. Proposal: read `{id, look, card}` in `materials/` too,
-   as the built-in library does. Discussed in tangency-labs/solidcraft#26314.
+1. **Library folders don't read `{id, look, card}` files.** Closed by tangency-labs/solidcraft#36228: all 1,111
+   cards open from these folders with it, and none without it.
 2. **A library material needs a density (10 columns).** The handbook prints none for 7249 hand forgings, so
    they have no cards.
 

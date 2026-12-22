@@ -24,7 +24,8 @@ printed number. The card quotes the handbook's footnotes for its values.
 Not here: the curves (strength against temperature, stress-strain, fatigue, creep), fracture toughness,
 and Chapter 8's joints and fasteners.
 
-The cards need card schema 3 (tangency-labs/solidcraft#27578).
+The cards need card schema 3 (tangency-labs/solidcraft#27578), and a SolidCraft that reads card files in a
+library folder (tangency-labs/solidcraft#36228). Then add this folder as a library place.
 
 ## Where a card differs from the page
 
