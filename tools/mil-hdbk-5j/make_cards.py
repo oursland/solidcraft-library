@@ -61,7 +61,8 @@ def apart(a, b):
     """Two values of one key may stand together: no thickness has both, or the test methods differ."""
     low = lambda c: c.get("thickness_min_m", 0)  # noqa: E731
     high = lambda c: c.get("thickness_max_m", float("inf"))  # noqa: E731
-    return high(a) <= low(b) or high(b) <= low(a) or ("method" in a and "method" in b and a["method"] != b["method"])
+    meet = (high(a) <= low(b) or high(b) <= low(a)) and (low(a), high(a)) != (low(b), high(b))
+    return meet or ("method" in a and "method" in b and a["method"] != b["method"])
 
 
 def expansion_range(over):
