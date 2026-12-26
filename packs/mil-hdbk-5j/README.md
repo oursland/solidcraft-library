@@ -24,8 +24,7 @@ printed number. The card quotes the handbook's footnotes for its values.
 Not here: the curves (strength against temperature, stress-strain, fatigue, creep), fracture toughness,
 and Chapter 8's joints and fasteners.
 
-The cards need card schema 3 (tangency-labs/solidcraft#27578), and a SolidCraft that reads card files in a
-library folder (tangency-labs/solidcraft#36228). Then add this folder as a library place.
+The cards need SolidCraft 0.73.0 or later. Add this folder as a library place of the kind "folder".
 
 ## Where a card differs from the page
 
@@ -36,7 +35,8 @@ library folder (tangency-labs/solidcraft#36228). Then add this folder as a libra
   B-basis of Ti-6Al-6V-2Sn annealed sheet, Fsu of 7055-T74511 extrusion 0.250 to 0.499 in., and the shear
   modulus of 5083 extrusions and of 17-4PH castings.
 - Values the handbook calls estimates or calculated have no basis.
-- The handbook's T (transverse) is held as `long_transverse`.
+- 5454-O's elongations are printed for 0.020 to 0.031 in. and for 0.030 to 0.050 in. The card gives the lower
+  one up to 0.031 in.
 
 ## Rebuild
 
